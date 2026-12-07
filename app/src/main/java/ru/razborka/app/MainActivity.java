@@ -1,0 +1,489 @@
+package ru.razborka.app;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+
+public class MainActivity extends Activity {
+    private static final int BG = Color.rgb(247, 247, 245);
+    private static final int INK = Color.rgb(31, 35, 33);
+    private static final int MUTED = Color.rgb(126, 133, 127);
+    private static final int LINE = Color.rgb(231, 234, 229);
+    private static final int ORANGE = Color.rgb(241, 102, 53);
+    private static final int GREEN = Color.rgb(39, 79, 57);
+    private static final int PHOTO_REQUEST_BASE = 100;
+    private static final String[] PHOTO_TITLES = {
+            "Добавить фото спереди", "Добавить фото сзади",
+            "Добавить фото слева", "Добавить фото справа",
+            "Добавить фото снизу", "Добавить фото сверху",
+            "Фото маркировки", "Дополнительное фото 1",
+            "Дополнительное фото 2", "Дополнительное фото 3",
+            "Дополнительное фото 4"
+    };
+    private final Uri[] photos = new Uri[PHOTO_TITLES.length];
+    private final LinearLayout[] photoCards = new LinearLayout[PHOTO_TITLES.length];
+    private TextView photoCount;
+    private LinearLayout root;
+    private LinearLayout content;
+    private LinearLayout navigation;
+    private ScrollView productPage;
+    private EditText titleField;
+    private EditText carField;
+    private EditText priceField;
+    private EditText descriptionField;
+    private int currentPage;
+    private SharedPreferences preferences;
+
+    @Override
+    public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        preferences = getSharedPreferences("settings", MODE_PRIVATE);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
+            return insets.consumeSystemWindowInsets();
+        });
+        setContentView(root);
+
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        navigation = new LinearLayout(this);
+        navigation.setBackgroundColor(Color.WHITE);
+        root.addView(navigation, new LinearLayout.LayoutParams(-1, dp(72)));
+
+        if (state != null) {
+            for (int i = 0; i < photos.length; i++) {
+                String uri = state.getString("photo_" + i);
+                if (uri != null) photos[i] = Uri.parse(uri);
+            }
+        }
+        productPage = createProductPage();
+        if (state != null) {
+            titleField.setText(state.getString("title", ""));
+            carField.setText(state.getString("car", ""));
+            priceField.setText(state.getString("price", ""));
+            descriptionField.setText(state.getString("description", ""));
+        }
+        showPage(state == null ? 0 : state.getInt("page", 0));
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("title", titleField.getText().toString());
+        out.putString("car", carField.getText().toString());
+        out.putString("price", priceField.getText().toString());
+        out.putString("description", descriptionField.getText().toString());
+        for (int i = 0; i < photos.length; i++) {
+            if (photos[i] != null) out.putString("photo_" + i, photos[i].toString());
+        }
+        out.putInt("page", currentPage);
+    }
+
+    private void showPage(int page) {
+        currentPage = page;
+        View focused = getCurrentFocus();
+        if (focused != null) {
+            ((InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focused.getWindowToken(), 0);
+            focused.clearFocus();
+        }
+        content.removeAllViews();
+        if (productPage.getParent() != null) ((LinearLayout) productPage.getParent()).removeView(productPage);
+        content.addView(page == 0 ? productPage : page == 1 ? createDraftsPage() : createSettingsPage());
+        renderNavigation();
+    }
+
+    private ScrollView createProductPage() {
+        LinearLayout page = page();
+        page.addView(topBar("НОВАЯ КАРТОЧКА"));
+
+        LinearLayout heading = vertical();
+        heading.setPadding(0, dp(25), 0, dp(24));
+        heading.addView(text("Добавить запчасть", 29, INK, true));
+        TextView subtitle = text("Заполните информацию о товаре\nи добавьте материалы", 15, MUTED, false);
+        subtitle.setLineSpacing(dp(4), 1f);
+        addTop(heading, subtitle, 8);
+        page.addView(heading);
+
+        LinearLayout mediaHeader = horizontal();
+        mediaHeader.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout mediaTitle = vertical();
+        mediaTitle.addView(text("Фото и видео", 19, INK, true));
+        addTop(mediaTitle, text("Покажите товар со всех сторон", 13, MUTED, false), 4);
+        mediaHeader.addView(mediaTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        photoCount = text("", 12, GREEN, true);
+        photoCount.setPadding(dp(10), dp(6), dp(10), dp(6));
+        photoCount.setBackground(shape(Color.rgb(232, 239, 231), 20, 0));
+        mediaHeader.addView(photoCount);
+        page.addView(mediaHeader);
+
+        for (int i = 0; i < PHOTO_TITLES.length; i += 2) {
+            LinearLayout row = horizontal();
+            for (int j = i; j < Math.min(i + 2, PHOTO_TITLES.length); j++) {
+                final int index = j;
+                String hint = j == 6 ? "Бирка или номер детали" : "Одно фото";
+                LinearLayout card = mediaCard("＋", PHOTO_TITLES[j], hint, true);
+                card.setOnClickListener(v -> choosePhoto(index));
+                photoCards[j] = card;
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(142), 1);
+                if (j == i) params.rightMargin = dp(6);
+                else params.leftMargin = dp(6);
+                row.addView(card, params);
+                updatePhotoCard(j);
+            }
+            if (i + 1 == PHOTO_TITLES.length) {
+                LinearLayout.LayoutParams videoParams = new LinearLayout.LayoutParams(0, dp(142), 1);
+                videoParams.leftMargin = dp(6);
+                row.addView(mediaCard("▷", "Снять видео", "Обзор детали", false), videoParams);
+            }
+            addTop(page, row, i == 0 ? 16 : 12);
+            }
+        updatePhotoCount();
+
+        LinearLayout tip = horizontal();
+        tip.setTag("tip");
+        tip.setVisibility(preferences.getBoolean("tips", true) ? View.VISIBLE : View.GONE);
+        tip.setGravity(Gravity.CENTER_VERTICAL);
+        tip.setPadding(dp(14), dp(13), dp(14), dp(13));
+        tip.setBackground(shape(Color.rgb(238, 242, 235), 12, 0));
+        TextView tipIcon = text("✦", 19, GREEN, true);
+        tip.addView(tipIcon);
+        TextView tipText = text("Хорошие фото помогают продать быстрее", 12, GREEN, false);
+        LinearLayout.LayoutParams tipParams = new LinearLayout.LayoutParams(0, -2, 1);
+        tipParams.leftMargin = dp(10);
+        tip.addView(tipText, tipParams);
+        addTop(page, tip, 12);
+
+        TextView section = text("Информация о товаре", 19, INK, true);
+        addTop(page, section, 30);
+        titleField = field(page, "Название запчасти", "Например, передняя фара", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, false);
+        carField = field(page, "Марка и модель автомобиля", "Например, Toyota Camry", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, false);
+        priceField = field(page, "Цена, ₽", "0", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, false);
+        descriptionField = field(page, "Описание", "Состояние, особенности и другие детали", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE, true);
+
+        TextView send = text("Отправить товар   →", 16, Color.WHITE, true);
+        send.setGravity(Gravity.CENTER);
+        send.setBackground(shape(ORANGE, 14, 0));
+        send.setOnClickListener(v -> comingSoon("Отправка товара"));
+        LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(-1, dp(56));
+        sendParams.topMargin = dp(24);
+        page.addView(send, sendParams);
+        TextView note = text("Отправка будет доступна после подключения сервера", 12, MUTED, false);
+        note.setGravity(Gravity.CENTER);
+        addTop(page, note, 12);
+        return scroll(page);
+    }
+
+    private ScrollView createDraftsPage() {
+        LinearLayout page = page();
+        page.addView(topBar("МОИ ТОВАРЫ"));
+        TextView title = text("Черновики", 29, INK, true);
+        addTop(page, title, 25);
+        TextView subtitle = text("Ваши карточки товаров", 15, MUTED, false);
+        addTop(page, subtitle, 8);
+        LinearLayout empty = vertical();
+        empty.setGravity(Gravity.CENTER);
+        empty.setPadding(dp(24), dp(48), dp(24), dp(48));
+        empty.setBackground(shape(Color.WHITE, 18, LINE));
+        TextView icon = text("▤", 34, GREEN, true);
+        icon.setGravity(Gravity.CENTER);
+        empty.addView(icon);
+        TextView emptyTitle = text("Здесь пока пусто", 19, INK, true);
+        emptyTitle.setGravity(Gravity.CENTER);
+        addTop(empty, emptyTitle, 16);
+        TextView hint = text("Сохранение черновиков появится\nв следующих обновлениях", 14, MUTED, false);
+        hint.setGravity(Gravity.CENTER);
+        hint.setLineSpacing(dp(4), 1f);
+        addTop(empty, hint, 8);
+        TextView action = text("Создать карточку  →", 14, ORANGE, true);
+        action.setGravity(Gravity.CENTER);
+        action.setOnClickListener(v -> showPage(0));
+        addTop(empty, action, 24);
+        addTop(page, empty, 28);
+        return scroll(page);
+    }
+
+    private ScrollView createSettingsPage() {
+        LinearLayout page = page();
+        page.addView(topBar("ПРИЛОЖЕНИЕ"));
+        addTop(page, text("Настройки", 29, INK, true), 25);
+        addTop(page, text("Всё важное в одном месте", 15, MUTED, false), 8);
+        TextView label = text("О ПРИЛОЖЕНИИ", 11, MUTED, true);
+        addTop(page, label, 32);
+        LinearLayout card = vertical();
+        card.setBackground(shape(Color.WHITE, 16, LINE));
+        card.setPadding(dp(16), dp(4), dp(16), dp(4));
+        card.addView(settingsRow("Название", "Разборка"));
+        View divider = new View(this);
+        divider.setBackgroundColor(LINE);
+        card.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+        card.addView(settingsRow("Версия", "1.0"));
+        addTop(page, card, 12);
+
+        TextView connectionLabel = text("ПОДКЛЮЧЕНИЕ", 11, MUTED, true);
+        addTop(page, connectionLabel, 28);
+        LinearLayout connection = vertical();
+        connection.setPadding(dp(16), dp(16), dp(16), dp(16));
+        connection.setBackground(shape(Color.WHITE, 16, LINE));
+        LinearLayout connectionHeading = horizontal();
+        connectionHeading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView connectionTitle = text("Сервер", 15, INK, true);
+        connectionHeading.addView(connectionTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView status = text("НЕ ПОДКЛЮЧЁН", 10, ORANGE, true);
+        status.setPadding(dp(9), dp(6), dp(9), dp(6));
+        status.setBackground(shape(Color.rgb(255, 240, 233), 20, 0));
+        connectionHeading.addView(status);
+        connection.addView(connectionHeading);
+        addTop(connection, text("Подключение к сайту появится позже", 13, MUTED, false), 8);
+        addTop(page, connection, 12);
+
+        TextView preferencesLabel = text("ПРЕДПОЧТЕНИЯ", 11, MUTED, true);
+        addTop(page, preferencesLabel, 28);
+        LinearLayout preferenceCard = horizontal();
+        preferenceCard.setGravity(Gravity.CENTER_VERTICAL);
+        preferenceCard.setPadding(dp(16), dp(12), dp(12), dp(12));
+        preferenceCard.setBackground(shape(Color.WHITE, 16, LINE));
+        LinearLayout prefText = vertical();
+        prefText.addView(text("Подсказки", 15, INK, true));
+        addTop(prefText, text("Показывать советы в карточке", 12, MUTED, false), 5);
+        preferenceCard.addView(prefText, new LinearLayout.LayoutParams(0, -2, 1));
+        Switch tips = new Switch(this);
+        tips.setContentDescription("Показывать подсказки в карточке товара");
+        tips.setChecked(preferences.getBoolean("tips", true));
+        tips.setOnCheckedChangeListener((button, checked) -> {
+            preferences.edit().putBoolean("tips", checked).apply();
+            View tip = productPage.findViewWithTag("tip");
+            if (tip != null) tip.setVisibility(checked ? View.VISIBLE : View.GONE);
+        });
+        preferenceCard.addView(tips);
+        addTop(page, preferenceCard, 12);
+        return scroll(page);
+    }
+
+    private LinearLayout settingsRow(String name, String value) {
+        LinearLayout row = horizontal();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(17), 0, dp(17));
+        TextView left = text(name, 15, INK, false);
+        row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(text(value, 14, MUTED, false));
+        return row;
+    }
+
+    private LinearLayout topBar(String label) {
+        LinearLayout bar = horizontal();
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(0, dp(18), 0, dp(4));
+        TextView mark = text("R", 19, Color.WHITE, true);
+        mark.setGravity(Gravity.CENTER);
+        mark.setBackground(shape(GREEN, 10, 0));
+        bar.addView(mark, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        LinearLayout brand = vertical();
+        TextView name = text("РАЗБОРКА", 13, INK, true);
+        name.setLetterSpacing(0.08f);
+        brand.addView(name);
+        TextView sub = text("ПАНЕЛЬ ПРОДАВЦА", 9, MUTED, true);
+        sub.setLetterSpacing(0.08f);
+        addTop(brand, sub, 2);
+        LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(0, -2, 1);
+        brandParams.leftMargin = dp(10);
+        bar.addView(brand, brandParams);
+        TextView badge = text(label, 9, GREEN, true);
+        badge.setPadding(dp(9), dp(7), dp(9), dp(7));
+        badge.setBackground(shape(Color.rgb(232, 239, 231), 20, 0));
+        bar.addView(badge);
+        return bar;
+    }
+
+    private LinearLayout mediaCard(String symbol, String title, String subtitle, boolean primary) {
+        LinearLayout card = vertical();
+        card.setGravity(Gravity.CENTER);
+        card.setPadding(dp(8), dp(10), dp(8), dp(10));
+        card.setBackground(shape(primary ? Color.rgb(255, 248, 244) : Color.WHITE, 16, primary ? Color.rgb(248, 210, 194) : LINE));
+        TextView icon = text(symbol, 26, primary ? ORANGE : GREEN, false);
+        icon.setGravity(Gravity.CENTER);
+        icon.setBackground(shape(primary ? Color.rgb(255, 233, 222) : Color.rgb(237, 242, 235), 14, 0));
+        card.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView name = text(title, 14, INK, true);
+        name.setGravity(Gravity.CENTER);
+        addTop(card, name, 10);
+        TextView hint = text(subtitle, 12, MUTED, false);
+        hint.setGravity(Gravity.CENTER);
+        addTop(card, hint, 4);
+        card.setContentDescription(title + ". Будет доступно позже");
+        card.setOnClickListener(v -> comingSoon(primary ? "Добавление фото" : "Запись видео"));
+        return card;
+    }
+
+    private void choosePhoto(int index) {
+        Intent intent = new Intent(this, PhotoActivity.class);
+        intent.putExtra("title", PHOTO_TITLES[index]);
+        startActivityForResult(intent, PHOTO_REQUEST_BASE + index);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        int index = requestCode - PHOTO_REQUEST_BASE;
+        if (index < 0 || index >= photos.length || resultCode != RESULT_OK || data == null) return;
+        String path = data.getStringExtra("photo_path");
+        Uri uri = path != null ? Uri.fromFile(new File(path)) : data.getData();
+        if (uri == null) return;
+        if (photos[index] != null && !photos[index].equals(uri)) {
+            boolean usedElsewhere = false;
+            for (int i = 0; i < photos.length; i++) {
+                if (i != index && photos[index].equals(photos[i])) usedElsewhere = true;
+            }
+            if (!usedElsewhere) {
+                if ("file".equals(photos[index].getScheme())) {
+                    new File(photos[index].getPath()).delete();
+                } else {
+                    getContentResolver().releasePersistableUriPermission(photos[index], Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                }
+            }
+        }
+        photos[index] = uri;
+        updatePhotoCard(index);
+        updatePhotoCount();
+    }
+
+    private void updatePhotoCard(int index) {
+        LinearLayout card = photoCards[index];
+        if (photos[index] != null) {
+            ImageView preview = new ImageView(this);
+            preview.setImageURI(photos[index]);
+            preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            card.removeViewAt(0);
+            card.addView(preview, 0, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            ((TextView) card.getChildAt(2)).setText("Нажмите, чтобы заменить");
+        }
+        card.setContentDescription(PHOTO_TITLES[index] + (photos[index] == null ? ". Одно фото" : ". Фото добавлено, нажмите для замены"));
+    }
+
+    private void updatePhotoCount() {
+        int count = 0;
+        for (Uri photo : photos) if (photo != null) count++;
+        photoCount.setText(count + " / " + photos.length);
+    }
+
+    private EditText field(LinearLayout page, String label, String hint, int inputType, boolean multiline) {
+        TextView labelView = text(label, 13, INK, true);
+        addTop(page, labelView, 18);
+        EditText input = new EditText(this);
+        input.setTextSize(14);
+        input.setTextColor(INK);
+        input.setHintTextColor(Color.rgb(170, 176, 169));
+        input.setHint(hint);
+        input.setInputType(inputType);
+        input.setSingleLine(!multiline);
+        input.setGravity(multiline ? Gravity.TOP | Gravity.START : Gravity.CENTER_VERTICAL);
+        input.setPadding(dp(15), dp(14), dp(15), dp(14));
+        input.setBackground(shape(Color.WHITE, 12, LINE));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(multiline ? 110 : 52));
+        params.topMargin = dp(8);
+        page.addView(input, params);
+        return input;
+    }
+
+    private void renderNavigation() {
+        navigation.removeAllViews();
+        String[] icons = {"＋", "▤", "⚙"};
+        String[] labels = {"Новый товар", "Черновики", "Настройки"};
+        for (int i = 0; i < labels.length; i++) {
+            final int page = i;
+            LinearLayout item = vertical();
+            item.setGravity(Gravity.CENTER);
+            int color = i == currentPage ? ORANGE : MUTED;
+            TextView icon = text(icons[i], 23, color, true);
+            icon.setGravity(Gravity.CENTER);
+            item.addView(icon);
+            TextView label = text(labels[i], 11, color, i == currentPage);
+            label.setGravity(Gravity.CENTER);
+            addTop(item, label, 3);
+            item.setContentDescription(labels[i] + (i == currentPage ? ", выбрано" : ""));
+            item.setOnClickListener(v -> showPage(page));
+            navigation.addView(item, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+    }
+
+    private void comingSoon(String feature) {
+        Toast.makeText(this, feature + " появится позже", Toast.LENGTH_SHORT).show();
+    }
+
+    private LinearLayout page() {
+        LinearLayout layout = vertical();
+        layout.setPadding(dp(22), 0, dp(22), dp(32));
+        return layout;
+    }
+
+    private ScrollView scroll(LinearLayout child) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.addView(child);
+        return scroll;
+    }
+
+    private LinearLayout vertical() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout horizontal() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.HORIZONTAL);
+        return layout;
+    }
+
+    private TextView text(String value, int size, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        if (bold) view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return view;
+    }
+
+    private void addTop(LinearLayout parent, View child, int margin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(margin);
+        parent.addView(child, params);
+    }
+
+    private GradientDrawable shape(int color, int radius, int stroke) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color);
+        drawable.setCornerRadius(dp(radius));
+        if (stroke != 0) drawable.setStroke(dp(1), stroke);
+        return drawable;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
