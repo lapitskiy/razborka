@@ -63,7 +63,7 @@ public class MarkPhotoActivity extends Activity {
         dent.setOnClickListener(v -> selectKind("Вмятина"));
         root.addView(types);
         root.addView(editor, new LinearLayout.LayoutParams(-1, 0, 1));
-        TextView instructions = label("Перетащите рамку или её край. Удалить — выбранную рамку.", 13);
+        TextView instructions = label("Значок — переместить отметку, надпись и её уголки — переместить или изменить размер.", 13);
         instructions.setPadding(dp(8), dp(4), dp(8), dp(4));
         root.addView(instructions);
         LinearLayout actions = new LinearLayout(this);
@@ -136,6 +136,7 @@ public class MarkPhotoActivity extends Activity {
     private static class Mark {
         RectF rect;
         String kind;
+        MarkLabelGeometry label;
         Mark(RectF rect, String kind) { this.rect = rect; this.kind = kind; }
     }
 
@@ -155,8 +156,14 @@ public class MarkPhotoActivity extends Activity {
                 JSONArray array = new JSONArray(saved);
                 for (int i = 0; i < array.length(); i++) {
                     JSONObject item = array.getJSONObject(i);
-                    marks.add(new Mark(new RectF((float)item.getDouble("l"), (float)item.getDouble("t"),
-                            (float)item.getDouble("r"), (float)item.getDouble("b")), item.getString("kind")));
+                    Mark mark = new Mark(new RectF((float)item.getDouble("l"), (float)item.getDouble("t"),
+                            (float)item.getDouble("r"), (float)item.getDouble("b")), item.getString("kind"));
+                    initLabel(mark);
+                    if (item.has("labelX") && item.has("labelY") && item.has("labelSize")) {
+                        mark.label = new MarkLabelGeometry((float)item.getDouble("labelX"),
+                                (float)item.getDouble("labelY"), (float)item.getDouble("labelSize"));
+                    }
+                    marks.add(mark);
                 }
             }
             scaleDetector = new ScaleGestureDetector(MarkPhotoActivity.this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -179,7 +186,9 @@ public class MarkPhotoActivity extends Activity {
                     JSONObject object = new JSONObject();
                     object.put("l", mark.rect.left); object.put("t", mark.rect.top);
                     object.put("r", mark.rect.right); object.put("b", mark.rect.bottom);
-                    object.put("kind", mark.kind); array.put(object);
+                    object.put("kind", mark.kind);
+                    object.put("labelX", mark.label.x); object.put("labelY", mark.label.y);
+                    object.put("labelSize", mark.label.size); array.put(object);
                 }
             } catch (JSONException e) { throw new IllegalStateException(e); }
             return array.toString();
@@ -189,11 +198,32 @@ public class MarkPhotoActivity extends Activity {
             return Math.max(bitmap.getWidth(), bitmap.getHeight()) / 500f;
         }
 
-        float labelWidth(Mark mark) {
-            paint.setTextSize(15 * unit()); paint.setFakeBoldText(true);
-            float width = paint.measureText(mark.kind) + 8 * unit();
+        float labelWidthFactor(Mark mark) {
+            paint.setTextSize(15); paint.setFakeBoldText(true);
+            float width = paint.measureText(mark.kind) + 8;
             paint.setFakeBoldText(false);
             return width;
+        }
+
+        void initLabel(Mark mark) {
+            float size = Math.min(unit(), Math.min(bitmap.getWidth() / labelWidthFactor(mark), bitmap.getHeight() / 20f));
+            float y = mark.rect.top >= 24 * size ? mark.rect.top - 24 * size : mark.rect.bottom + 4 * size;
+            mark.label = new MarkLabelGeometry(mark.rect.left, y, size);
+            mark.label.move(0, 0, labelWidthFactor(mark), 20, bitmap.getWidth(), bitmap.getHeight());
+        }
+
+        RectF labelRect(Mark mark) {
+            return new RectF(mark.label.x, mark.label.y, mark.label.x + labelWidthFactor(mark) * mark.label.size,
+                    mark.label.y + 20 * mark.label.size);
+        }
+
+        float iconX(RectF rect) {
+            float radius = 10 * unit();
+            return rect.right + 2 * radius <= bitmap.getWidth() ? rect.right + radius : Math.max(radius, rect.left - radius);
+        }
+
+        float iconY(RectF rect) {
+            return Math.max(10 * unit(), Math.min(bitmap.getHeight() - 10 * unit(), rect.centerY()));
         }
 
         void deleteSelected() {
@@ -218,23 +248,47 @@ public class MarkPhotoActivity extends Activity {
         }
 
         void drawMarks(Canvas canvas, boolean handles) {
-            float unit = Math.max(bitmap.getWidth(), bitmap.getHeight()) / 500f;
+            float unit = unit();
             for (int i = 0; i < marks.size(); i++) {
                 Mark mark = marks.get(i);
+                RectF label = labelRect(mark);
                 paint.setColor(mark.kind.equals("Вмятина") ? 0xffffcc00 : 0xffff4433);
                 paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(3 * unit);
+                float fromX = Math.max(label.left, Math.min(label.right, mark.rect.centerX()));
+                float fromY = Math.max(label.top, Math.min(label.bottom, mark.rect.centerY()));
+                float toX = Math.max(mark.rect.left, Math.min(mark.rect.right, label.centerX()));
+                float toY = Math.max(mark.rect.top, Math.min(mark.rect.bottom, label.centerY()));
+                canvas.drawLine(fromX, fromY, toX, toY, paint);
                 canvas.drawRect(mark.rect, paint);
-                paint.setStyle(Paint.Style.FILL); paint.setTextSize(15 * unit); paint.setFakeBoldText(true);
-                float textWidth = paint.measureText(mark.kind);
-                float top = Math.max(0, mark.rect.top - 20 * unit);
-                canvas.drawRect(mark.rect.left, top, Math.min(bitmap.getWidth(), mark.rect.left + textWidth + 8 * unit), top + 20 * unit, paint);
-                paint.setColor(Color.BLACK);
-                canvas.drawText(mark.kind, mark.rect.left + 4 * unit, top + 15 * unit, paint);
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawRect(label, paint);
+                paint.setColor(Color.BLACK); paint.setTextSize(15 * mark.label.size); paint.setFakeBoldText(true);
+                canvas.drawText(mark.kind, label.left + 4 * mark.label.size, label.top + 15 * mark.label.size, paint);
                 paint.setFakeBoldText(false);
-                if (handles && i == selected) {
-                    paint.setColor(Color.WHITE);
-                    canvas.drawCircle(mark.rect.left, mark.rect.top, 5 * unit, paint);
-                    canvas.drawCircle(mark.rect.right, mark.rect.bottom, 5 * unit, paint);
+                if (handles) {
+                    float ix = iconX(mark.rect), iy = iconY(mark.rect);
+                    paint.setColor(0xff333333);
+                    canvas.drawCircle(ix, iy, 10 * unit, paint);
+                    paint.setColor(Color.WHITE); paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2 * unit);
+                    canvas.drawLine(ix - 6 * unit, iy, ix + 6 * unit, iy, paint);
+                    canvas.drawLine(ix, iy - 6 * unit, ix, iy + 6 * unit, paint);
+                    canvas.drawLine(ix - 6 * unit, iy, ix - 3 * unit, iy - 3 * unit, paint);
+                    canvas.drawLine(ix - 6 * unit, iy, ix - 3 * unit, iy + 3 * unit, paint);
+                    canvas.drawLine(ix + 6 * unit, iy, ix + 3 * unit, iy - 3 * unit, paint);
+                    canvas.drawLine(ix + 6 * unit, iy, ix + 3 * unit, iy + 3 * unit, paint);
+                    canvas.drawLine(ix, iy - 6 * unit, ix - 3 * unit, iy - 3 * unit, paint);
+                    canvas.drawLine(ix, iy - 6 * unit, ix + 3 * unit, iy - 3 * unit, paint);
+                    canvas.drawLine(ix, iy + 6 * unit, ix - 3 * unit, iy + 3 * unit, paint);
+                    canvas.drawLine(ix, iy + 6 * unit, ix + 3 * unit, iy + 3 * unit, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                    if (i == selected) {
+                        canvas.drawCircle(mark.rect.left, mark.rect.top, 5 * unit, paint);
+                        canvas.drawCircle(mark.rect.right, mark.rect.bottom, 5 * unit, paint);
+                        canvas.drawCircle(label.left, label.top, 4 * unit, paint);
+                        canvas.drawCircle(label.right, label.top, 4 * unit, paint);
+                        canvas.drawCircle(label.left, label.bottom, 4 * unit, paint);
+                        canvas.drawCircle(label.right, label.bottom, 4 * unit, paint);
+                    }
                 }
             }
         }
@@ -250,20 +304,29 @@ public class MarkPhotoActivity extends Activity {
                 for (int i = marks.size() - 1; i >= 0; i--) {
                     Mark item = marks.get(i);
                     RectF r = item.rect;
-                    float unit = unit();
-                    float labelTop = Math.max(0, r.top - 20 * unit);
-                    boolean onLabel = bx >= r.left && bx <= r.left + labelWidth(item) && by >= labelTop && by <= labelTop + 20 * unit;
-                    if (onLabel || (bx >= r.left - tolerance && bx <= r.right + tolerance && by >= r.top - tolerance && by <= r.bottom + tolerance)) {
+                    RectF label = labelRect(item);
+                    float handleTolerance = Math.min(tolerance, Math.min(label.width(), label.height()) / 3f);
+                    boolean nearLeft = Math.abs(bx - label.left) <= handleTolerance;
+                    boolean nearRight = Math.abs(bx - label.right) <= handleTolerance;
+                    boolean nearTop = Math.abs(by - label.top) <= handleTolerance;
+                    boolean nearBottom = Math.abs(by - label.bottom) <= handleTolerance;
+                    boolean labelHandle = i == selected && (nearLeft || nearRight) && (nearTop || nearBottom);
+                    boolean onLabel = label.contains(bx, by);
+                    boolean onIcon = Math.hypot(bx - iconX(r), by - iconY(r)) <= Math.max(10 * unit(), tolerance);
+                    if (labelHandle || onLabel || onIcon || (bx >= r.left - tolerance && bx <= r.right + tolerance && by >= r.top - tolerance && by <= r.bottom + tolerance)) {
                         selected = i;
-                        if (!onLabel) {
+                        if (labelHandle) mode = 64 | (nearLeft ? 1 : 2) | (nearTop ? 4 : 8);
+                        else if (onLabel) mode = 32;
+                        else if (onIcon) mode = 16;
+                        else {
                             float edgeX = Math.min(tolerance, (r.right - r.left) / 4f);
                             float edgeY = Math.min(tolerance, (r.bottom - r.top) / 4f);
                             if (Math.abs(bx - r.left) < edgeX) mode |= 1;
                             else if (Math.abs(bx - r.right) < edgeX) mode |= 2;
                             if (Math.abs(by - r.top) < edgeY) mode |= 4;
                             else if (Math.abs(by - r.bottom) < edgeY) mode |= 8;
+                            if (mode == 0) mode = 16;
                         }
-                        if (mode == 0 || onLabel) mode = 16;
                         invalidate(); break;
                     }
                 }
@@ -273,9 +336,15 @@ public class MarkPhotoActivity extends Activity {
                 if (Math.hypot(x - downX, y - downY) > dp(5)) moved = true;
                 float dx = (x - lastX) / scale, dy = (y - lastY) / scale;
                 if (moved && mode != 0 && selected >= 0) {
-                    RectF r = marks.get(selected).rect;
+                    Mark mark = marks.get(selected);
+                    RectF r = mark.rect;
                     float min = Math.max(10, Math.min(bitmap.getWidth(), bitmap.getHeight()) / 30f);
-                    if (mode == 16) {
+                    if (mode == 32) {
+                        mark.label.move(dx, dy, labelWidthFactor(mark), 20, bitmap.getWidth(), bitmap.getHeight());
+                    } else if ((mode & 64) != 0) {
+                        mark.label.resize(dx, dy, (mode & 1) != 0, (mode & 4) != 0,
+                                labelWidthFactor(mark), 20, .5f * unit(), bitmap.getWidth(), bitmap.getHeight());
+                    } else if (mode == 16) {
                         dx = Math.max(-r.left, Math.min(bitmap.getWidth() - r.right, dx));
                         dy = Math.max(-r.top, Math.min(bitmap.getHeight() - r.bottom, dy));
                         r.offset(dx, dy);
@@ -293,7 +362,9 @@ public class MarkPhotoActivity extends Activity {
                     float w = bitmap.getWidth() * .2f, h = bitmap.getHeight() * .2f;
                     float left = Math.max(0, Math.min(bitmap.getWidth() - w, bx - w / 2));
                     float top = Math.max(0, Math.min(bitmap.getHeight() - h, by - h / 2));
-                    marks.add(new Mark(new RectF(left, top, left + w, top + h), kind));
+                    Mark mark = new Mark(new RectF(left, top, left + w, top + h), kind);
+                    initLabel(mark);
+                    marks.add(mark);
                     selected = marks.size() - 1;
                     invalidate();
                 }
