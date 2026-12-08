@@ -23,6 +23,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.util.Arrays;
+import java.util.UUID;
 
 public class MainActivity extends Activity {
     private static final int BG = Color.rgb(247, 247, 245);
@@ -53,6 +55,10 @@ public class MainActivity extends Activity {
     private EditText descriptionField;
     private int currentPage;
     private SharedPreferences preferences;
+    private TextView sendButton;
+    private boolean sending;
+    private String submissionId = UUID.randomUUID().toString();
+    private String submissionSnapshot = "";
 
     @Override
     public void onCreate(Bundle state) {
@@ -76,6 +82,8 @@ public class MainActivity extends Activity {
         root.addView(navigation, new LinearLayout.LayoutParams(-1, dp(72)));
 
         if (state != null) {
+            submissionId = state.getString("submission_id", submissionId);
+            submissionSnapshot = state.getString("submission_snapshot", "");
             for (int i = 0; i < photos.length; i++) {
                 String uri = state.getString("photo_" + i);
                 if (uri != null) photos[i] = Uri.parse(uri);
@@ -94,6 +102,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
+        out.putString("submission_id", submissionId);
+        out.putString("submission_snapshot", submissionSnapshot);
         out.putString("title", titleField.getText().toString());
         out.putString("car", carField.getText().toString());
         out.putString("price", priceField.getText().toString());
@@ -186,16 +196,91 @@ public class MainActivity extends Activity {
         descriptionField = field(page, "Описание", "Состояние, особенности и другие детали", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE, true);
 
         TextView send = text("Отправить товар   →", 16, Color.WHITE, true);
+        sendButton = send;
         send.setGravity(Gravity.CENTER);
         send.setBackground(shape(ORANGE, 14, 0));
-        send.setOnClickListener(v -> comingSoon("Отправка товара"));
+        send.setOnClickListener(v -> sendDraft());
         LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(-1, dp(56));
         sendParams.topMargin = dp(24);
         page.addView(send, sendParams);
-        TextView note = text("Отправка будет доступна после подключения сервера", 12, MUTED, false);
+        TextView note = text("Товар сохранится на сервере как черновик", 12, MUTED, false);
         note.setGravity(Gravity.CENTER);
         addTop(page, note, 12);
         return scroll(page);
+    }
+
+    private void sendDraft() {
+        if (sending) return;
+        String title = titleField.getText().toString().trim();
+        String car = carField.getText().toString().trim();
+        String price = priceField.getText().toString().trim().replace(',', '.');
+        String description = descriptionField.getText().toString().trim();
+        if (title.isEmpty() || title.length() > 120 || car.length() > 120 || description.length() > 2000
+                || !price.matches("(?:|\\d{1,10}(?:\\.\\d{1,2})?)")) {
+            Toast.makeText(this, "Проверьте название, длину полей и цену", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String server = preferences.getString("server", "");
+        String username = preferences.getString("username", "");
+        if (server.isEmpty() || username.isEmpty()) {
+            Toast.makeText(this, "Укажите сервер и логин в настройках", Toast.LENGTH_LONG).show();
+            showPage(2);
+            return;
+        }
+        EditText password = new EditText(this);
+        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        new android.app.AlertDialog.Builder(this).setTitle("Пароль администратора")
+                .setView(password).setNegativeButton("Отмена", null)
+                .setPositiveButton("Отправить", (dialog, which) -> {
+                    if (sending) return;
+                    String secret = password.getText().toString();
+                    if (secret.isEmpty()) {
+                        Toast.makeText(this, "Введите пароль", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    sending = true;
+                    sendButton.setEnabled(false);
+                    sendButton.setText("Отправка…");
+                    Uri[] selected = photos.clone();
+                    String snapshot = title + "\0" + car + "\0" + price + "\0" + description + "\0" + Arrays.toString(selected);
+                    if (!snapshot.equals(submissionSnapshot)) {
+                        submissionId = UUID.randomUUID().toString();
+                        submissionSnapshot = snapshot;
+                    }
+                    String id = submissionId;
+                    new Thread(() -> {
+                        String error = null;
+                        try {
+                            DraftSender.send(getContentResolver(), server, username, secret, id, title, car, price, description, selected);
+                        } catch (Exception e) {
+                            error = e instanceof java.io.IOException && e.getMessage() != null
+                                    && (e.getMessage().startsWith("Укажите") || e.getMessage().startsWith("Не удалось") || e.getMessage().startsWith("Сервер"))
+                                    ? e.getMessage() : "Не удалось связаться с сервером";
+                        }
+                        String result = error;
+                        runOnUiThread(() -> {
+                            sending = false;
+                            sendButton.setEnabled(true);
+                            sendButton.setText("Отправить товар   →");
+                            if (result != null) {
+                                Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+                            } else {
+                                submissionId = UUID.randomUUID().toString();
+                                submissionSnapshot = "";
+                                if (title.equals(titleField.getText().toString().trim())
+                                        && car.equals(carField.getText().toString().trim())
+                                        && price.equals(priceField.getText().toString().trim().replace(',', '.'))
+                                        && description.equals(descriptionField.getText().toString().trim())
+                                        && Arrays.equals(selected, photos)) {
+                                    titleField.setText(""); carField.setText(""); priceField.setText(""); descriptionField.setText("");
+                                    for (int i = 0; i < photos.length; i++) { photos[i] = null; updatePhotoCard(i); }
+                                    updatePhotoCount();
+                                }
+                                Toast.makeText(this, "Черновик сохранён на сервере", Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }).start();
+                }).show();
     }
 
     private ScrollView createDraftsPage() {
@@ -215,7 +300,7 @@ public class MainActivity extends Activity {
         TextView emptyTitle = text("Здесь пока пусто", 19, INK, true);
         emptyTitle.setGravity(Gravity.CENTER);
         addTop(empty, emptyTitle, 16);
-        TextView hint = text("Сохранение черновиков появится\nв следующих обновлениях", 14, MUTED, false);
+        TextView hint = text("Отправленные товары доступны\nв админке сайта", 14, MUTED, false);
         hint.setGravity(Gravity.CENTER);
         hint.setLineSpacing(dp(4), 1f);
         addTop(empty, hint, 8);
@@ -253,12 +338,24 @@ public class MainActivity extends Activity {
         connectionHeading.setGravity(Gravity.CENTER_VERTICAL);
         TextView connectionTitle = text("Сервер", 15, INK, true);
         connectionHeading.addView(connectionTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView status = text("НЕ ПОДКЛЮЧЁН", 10, ORANGE, true);
+        TextView status = text("НАСТРОЙКА", 10, ORANGE, true);
         status.setPadding(dp(9), dp(6), dp(9), dp(6));
         status.setBackground(shape(Color.rgb(255, 240, 233), 20, 0));
         connectionHeading.addView(status);
         connection.addView(connectionHeading);
-        addTop(connection, text("Подключение к сайту появится позже", 13, MUTED, false), 8);
+        addTop(connection, text("Укажите адрес сайта и логин администратора. Пароль вводится при отправке.", 13, MUTED, false), 8);
+        EditText server = field(connection, "Адрес сервера", "https://example.com", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, false);
+        server.setText(preferences.getString("server", ""));
+        EditText username = field(connection, "Логин администратора", "Логин", InputType.TYPE_CLASS_TEXT, false);
+        username.setText(preferences.getString("username", ""));
+        TextView save = text("Сохранить настройки", 14, ORANGE, true);
+        save.setPadding(0, dp(18), 0, dp(8));
+        save.setOnClickListener(v -> {
+            preferences.edit().putString("server", server.getText().toString().trim())
+                    .putString("username", username.getText().toString().trim()).apply();
+            Toast.makeText(this, "Настройки сохранены", Toast.LENGTH_SHORT).show();
+        });
+        connection.addView(save);
         addTop(page, connection, 12);
 
         TextView preferencesLabel = text("ПРЕДПОЧТЕНИЯ", 11, MUTED, true);
