@@ -1,0 +1,11 @@
+.git
+.medoed
+.env
+.env.*
+!.env.example
+**/node_modules
+**/.next
+**/__pycache__
+**/.pytest_cache
+**/.venv
+*.pyc
