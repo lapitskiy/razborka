@@ -70,7 +70,11 @@ final class DraftSender {
             if (photos[i] != null) {
                 JSONObject photo = new JSONObject();
                 photo.put("slot", i);
-                photo.put("data", Base64.encodeToString(jpeg(resolver, photos[i]), Base64.NO_WRAP));
+                try {
+                    photo.put("data", Base64.encodeToString(jpeg(resolver, photos[i]), Base64.NO_WRAP));
+                } catch (IOException | SecurityException e) {
+                    throw new IOException("Не удалось обработать фото № " + (i + 1) + ". Выберите его заново.", e);
+                }
                 images.put(photo);
             }
         }
@@ -82,7 +86,9 @@ final class DraftSender {
             credentials.put("username", username);
             credentials.put("password", password);
             write(login, credentials);
-            if (login.getResponseCode() != 200) throw new IOException("Не удалось войти: проверьте логин и пароль");
+            int status = login.getResponseCode();
+            if (status == 401 || status == 403) throw new IOException("Не удалось войти: проверьте логин и пароль");
+            if (status != 200) throw new IOException("Сервер не выполнил вход (код " + status + ")");
             String setCookie = login.getHeaderField("Set-Cookie");
             if (setCookie == null || !setCookie.startsWith("session=")) throw new IOException("Сервер не создал сессию");
             cookie = setCookie.split(";", 2)[0];
@@ -112,9 +118,7 @@ final class DraftSender {
         try (InputStream stream = open(resolver, uri)) { BitmapFactory.decodeStream(stream, null, bounds); }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("Не удалось прочитать фото");
         BitmapFactory.Options options = new BitmapFactory.Options();
-        while (Math.max(bounds.outWidth / options.inSampleSize, bounds.outHeight / options.inSampleSize) > 1600) {
-            options.inSampleSize *= 2;
-        }
+        options.inSampleSize = PhotoSampling.sampleSize(bounds.outWidth, bounds.outHeight);
         Bitmap bitmap;
         try (InputStream stream = open(resolver, uri)) { bitmap = BitmapFactory.decodeStream(stream, null, options); }
         if (bitmap == null) throw new IOException("Не удалось прочитать фото");

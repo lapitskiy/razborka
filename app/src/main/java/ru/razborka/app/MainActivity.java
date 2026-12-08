@@ -248,9 +248,20 @@ public class MainActivity extends Activity {
                         try {
                             DraftSender.send(getContentResolver(), server, username, secret, id, title, car, price, description, selected);
                         } catch (Exception e) {
-                            error = e instanceof java.io.IOException && e.getMessage() != null
-                                    && (e.getMessage().startsWith("Укажите") || e.getMessage().startsWith("Не удалось") || e.getMessage().startsWith("Сервер"))
-                                    ? e.getMessage() : "Не удалось связаться с сервером";
+                            if (e instanceof java.net.MalformedURLException) {
+                                error = "Укажите полный адрес сервера, начиная с https://";
+                            } else if (e instanceof java.net.UnknownHostException) {
+                                error = "Не удалось найти сервер. Проверьте адрес и интернет.";
+                            } else if (e instanceof javax.net.ssl.SSLException) {
+                                error = "Не удалось проверить защищённое соединение с сервером.";
+                            } else if (e instanceof java.net.SocketTimeoutException) {
+                                error = "Сервер не ответил вовремя. Проверьте интернет и повторите отправку.";
+                            } else if (e instanceof java.io.IOException && e.getMessage() != null
+                                    && (e.getMessage().startsWith("Укажите") || e.getMessage().startsWith("Не удалось") || e.getMessage().startsWith("Сервер"))) {
+                                error = e.getMessage();
+                            } else {
+                                error = "Не удалось отправить товар. Повторите попытку.";
+                            }
                         }
                         String result = error;
                         runOnUiThread(() -> {
@@ -258,7 +269,8 @@ public class MainActivity extends Activity {
                             sendButton.setEnabled(true);
                             sendButton.setText("Отправить товар   →");
                             if (result != null) {
-                                Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+                                new android.app.AlertDialog.Builder(this).setTitle("Ошибка отправки")
+                                        .setMessage(result).setPositiveButton("Понятно", null).show();
                             } else {
                                 submissionId = UUID.randomUUID().toString();
                                 submissionSnapshot = "";
