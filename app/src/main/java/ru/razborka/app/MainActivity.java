@@ -60,6 +60,11 @@ public class MainActivity extends Activity {
     private SharedPreferences preferences;
     private TextView sendButton;
     private boolean sending;
+    private boolean locked;
+    private boolean signingIn;
+    private boolean openingPhoto;
+    private DeviceToken deviceToken;
+    private String accessToken;
     private String submissionId = UUID.randomUUID().toString();
     private String submissionSnapshot = "";
 
@@ -68,6 +73,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         preferences = getSharedPreferences("settings", MODE_PRIVATE);
+        deviceToken = new DeviceToken(this);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
@@ -103,6 +109,187 @@ public class MainActivity extends Activity {
             descriptionField.setText(state.getString("description", ""));
         }
         showPage(state == null ? 0 : state.getInt("page", 0));
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (openingPhoto) {
+            openingPhoto = false;
+            return;
+        }
+        try {
+            accessToken = deviceToken.read();
+        } catch (Exception e) {
+            accessToken = null;
+        }
+        if (accessToken != null && preferences.contains("pin_hash")) showPinLock();
+        else showPasswordLogin();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (locked) moveTaskToBack(true);
+        else super.onBackPressed();
+    }
+
+    private EditText pinInput(LinearLayout parent, String label) {
+        EditText input = field(parent, label, "От 4 до 8 цифр", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD, false);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(8)});
+        input.setSaveEnabled(false);
+        return input;
+    }
+
+    private void unlock() {
+        locked = false;
+        navigation.setVisibility(View.VISIBLE);
+        showPage(currentPage);
+    }
+
+    private void showPasswordLogin() {
+        locked = true;
+        navigation.setVisibility(View.GONE);
+        content.removeAllViews();
+        if (productPage.getParent() != null) ((LinearLayout) productPage.getParent()).removeView(productPage);
+        LinearLayout page = page();
+        page.addView(topBar("ВХОД"));
+        addTop(page, text("Вход в приложение", 29, INK, true), 25);
+        addTop(page, text("Введите данные администратора. После входа можно установить ПИН-код в настройках.", 15, MUTED, false), 8);
+        EditText server = field(page, "Адрес сайта", "https://detalgarage.ru", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, false);
+        server.setText(preferences.getString("server", "https://detalgarage.ru"));
+        EditText username = field(page, "Логин", "Логин администратора", InputType.TYPE_CLASS_TEXT, false);
+        username.setText(preferences.getString("username", ""));
+        EditText password = field(page, "Пароль", "Пароль администратора", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, false);
+        password.setSaveEnabled(false);
+        TextView enter = text("Войти", 16, Color.WHITE, true);
+        enter.setGravity(Gravity.CENTER);
+        enter.setPadding(0, dp(16), 0, dp(16));
+        enter.setBackground(shape(ORANGE, 14, 0));
+        enter.setOnClickListener(v -> {
+            if (signingIn) return;
+            String base = server.getText().toString().trim();
+            String user = username.getText().toString().trim();
+            String pass = password.getText().toString();
+            if (base.isEmpty() || user.isEmpty() || pass.isEmpty()) {
+                Toast.makeText(this, "Введите адрес, логин и пароль", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            signingIn = true;
+            enter.setEnabled(false);
+            new Thread(() -> {
+                String token = null;
+                String error = null;
+                try {
+                    token = DraftSender.register(base, user, pass);
+                    deviceToken.save(token);
+                } catch (Exception e) {
+                    error = e instanceof java.io.IOException && e.getMessage() != null
+                            ? e.getMessage() : "Не удалось выполнить вход. Проверьте соединение.";
+                }
+                String result = token;
+                String message = error;
+                runOnUiThread(() -> {
+                    signingIn = false;
+                    enter.setEnabled(true);
+                    password.setText("");
+                    if (message != null) {
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    accessToken = result;
+                    preferences.edit().putString("server", base).putString("username", user).apply();
+                    unlock();
+                });
+            }).start();
+        });
+        addTop(page, enter, 24);
+        content.addView(scroll(page));
+    }
+
+    private void showPinLock() {
+        locked = true;
+        navigation.setVisibility(View.GONE);
+        content.removeAllViews();
+        if (productPage.getParent() != null) ((LinearLayout) productPage.getParent()).removeView(productPage);
+        LinearLayout page = page();
+        page.addView(topBar("ВХОД"));
+        addTop(page, text("Введите ПИН-код", 29, INK, true), 25);
+        addTop(page, text("ПИН-код защищает доступ к приложению на этом устройстве.", 15, MUTED, false), 8);
+        EditText pin = pinInput(page, "ПИН-код");
+        TextView enter = text("Войти", 16, Color.WHITE, true);
+        enter.setGravity(Gravity.CENTER);
+        enter.setPadding(0, dp(16), 0, dp(16));
+        enter.setBackground(shape(ORANGE, 14, 0));
+        enter.setOnClickListener(v -> {
+            long remaining = preferences.getLong("pin_locked_until", 0) - System.currentTimeMillis();
+            if (remaining > 0) {
+                Toast.makeText(this, "Повторите попытку через " + ((remaining + 999) / 1000) + " сек.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (PinCode.verify(pin.getText().toString(), preferences.getString("pin_hash", null))) {
+                preferences.edit().remove("pin_failures").remove("pin_locked_until").apply();
+                unlock();
+            } else {
+                int failures = preferences.getInt("pin_failures", 0) + 1;
+                SharedPreferences.Editor edit = preferences.edit();
+                if (failures >= 5) {
+                    edit.putInt("pin_failures", 0).putLong("pin_locked_until", System.currentTimeMillis() + 30000);
+                    Toast.makeText(this, "Слишком много попыток. Повторите через 30 секунд.", Toast.LENGTH_LONG).show();
+                } else {
+                    edit.putInt("pin_failures", failures);
+                    Toast.makeText(this, "Неверный ПИН-код", Toast.LENGTH_SHORT).show();
+                }
+                edit.apply();
+                pin.setText("");
+            }
+        });
+        addTop(page, enter, 24);
+        content.addView(scroll(page));
+    }
+
+    private void editPin() {
+        boolean configured = preferences.contains("pin_hash");
+        LinearLayout form = page();
+        EditText current = configured ? pinInput(form, "Текущий ПИН-код") : null;
+        EditText pin = pinInput(form, "Новый ПИН-код");
+        EditText confirmation = pinInput(form, "Повторите ПИН-код");
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(configured ? "Изменить ПИН-код" : "Установить ПИН-код")
+                .setView(scroll(form)).setNegativeButton("Отмена", null)
+                .setPositiveButton("Сохранить", null)
+                .setNeutralButton(configured ? "Отключить" : null, null).create();
+        dialog.setOnShowListener(ignored -> {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                if (configured && !PinCode.verify(current.getText().toString(), preferences.getString("pin_hash", null))) {
+                    current.setError("Неверный ПИН-код");
+                    return;
+                }
+                String value = pin.getText().toString();
+                if (!PinCode.valid(value)) {
+                    pin.setError("Введите от 4 до 8 цифр");
+                    return;
+                }
+                if (!value.equals(confirmation.getText().toString())) {
+                    confirmation.setError("ПИН-коды не совпадают");
+                    return;
+                }
+                preferences.edit().putString("pin_hash", PinCode.create(value)).remove("pin_failures").remove("pin_locked_until").apply();
+                dialog.dismiss();
+                showPage(2);
+                Toast.makeText(this, "ПИН-код сохранён", Toast.LENGTH_SHORT).show();
+            });
+            if (configured) dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                if (!PinCode.verify(current.getText().toString(), preferences.getString("pin_hash", null))) {
+                    current.setError("Неверный ПИН-код");
+                    return;
+                }
+                preferences.edit().remove("pin_hash").remove("pin_failures").remove("pin_locked_until").apply();
+                dialog.dismiss();
+                showPage(2);
+                Toast.makeText(this, "ПИН-код отключён", Toast.LENGTH_SHORT).show();
+            });
+        });
+        dialog.show();
     }
 
     @Override
@@ -224,23 +411,11 @@ public class MainActivity extends Activity {
         String price = priceField.getText().toString();
         String description = descriptionField.getText().toString();
         String server = preferences.getString("server", "");
-        String username = preferences.getString("username", "");
-        if (server.isEmpty() || username.isEmpty()) {
-            Toast.makeText(this, "Укажите сервер и логин в настройках", Toast.LENGTH_LONG).show();
-            showPage(2);
+        String token = accessToken;
+        if (server.isEmpty() || token == null) {
+            showPasswordLogin();
             return;
         }
-        EditText password = new EditText(this);
-        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        new android.app.AlertDialog.Builder(this).setTitle("Пароль администратора")
-                .setView(password).setNegativeButton("Отмена", null)
-                .setPositiveButton("Отправить", (dialog, which) -> {
-                    if (sending) return;
-                    String secret = password.getText().toString();
-                    if (secret.isEmpty()) {
-                        Toast.makeText(this, "Введите пароль", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
                     sending = true;
                     sendButton.setEnabled(false);
                     sendButton.setText("Отправка…");
@@ -255,7 +430,7 @@ public class MainActivity extends Activity {
                     new Thread(() -> {
                         String error = null;
                         try {
-                            DraftSender.send(getContentResolver(), server, username, secret, id, title, car, price, description, selected, selectedMarked);
+                            DraftSender.send(getContentResolver(), server, token, id, title, car, price, description, selected, selectedMarked);
                         } catch (Exception e) {
                             if (e instanceof java.net.MalformedURLException) {
                                 error = "Укажите полный адрес сервера, начиная с https://";
@@ -288,18 +463,17 @@ public class MainActivity extends Activity {
                                         && price.equals(priceField.getText().toString())
                                         && description.equals(descriptionField.getText().toString())
                                         && Arrays.equals(selected, photos) && Arrays.equals(selectedMarked, markedPhotos)) {
-                                        titleField.setText(""); carField.setText(""); priceField.setText(""); descriptionField.setText("");
-                                        for (int i = 0; i < photos.length; i++) { photos[i] = null; markedPhotos[i] = null; photoMarks[i] = null; updatePhotoCard(i); }
+                                    titleField.setText(""); carField.setText(""); priceField.setText(""); descriptionField.setText("");
+                                    for (int i = 0; i < photos.length; i++) { photos[i] = null; markedPhotos[i] = null; photoMarks[i] = null; updatePhotoCard(i); }
                                     updatePhotoCount();
                                 }
                                 Toast.makeText(this, "Черновик сохранён на сервере", Toast.LENGTH_LONG).show();
                             }
                         });
                     }).start();
-                }).show();
-    }
+                    }
 
-    private ScrollView createDraftsPage() {
+                    private ScrollView createDraftsPage() {
         LinearLayout page = page();
         page.addView(topBar("МОИ ТОВАРЫ"));
         TextView title = text("Черновики", 29, INK, true);
@@ -359,20 +533,52 @@ public class MainActivity extends Activity {
         status.setBackground(shape(Color.rgb(255, 240, 233), 20, 0));
         connectionHeading.addView(status);
         connection.addView(connectionHeading);
-        addTop(connection, text("Укажите адрес сайта и логин администратора. Пароль вводится при отправке.", 13, MUTED, false), 8);
-        EditText server = field(connection, "Адрес сервера", "https://example.com", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, false);
-        server.setText(preferences.getString("server", ""));
-        EditText username = field(connection, "Логин администратора", "Логин", InputType.TYPE_CLASS_TEXT, false);
-        username.setText(preferences.getString("username", ""));
-        TextView save = text("Сохранить настройки", 14, ORANGE, true);
-        save.setPadding(0, dp(18), 0, dp(8));
-        save.setOnClickListener(v -> {
-            preferences.edit().putString("server", server.getText().toString().trim())
-                    .putString("username", username.getText().toString().trim()).apply();
-            Toast.makeText(this, "Настройки сохранены", Toast.LENGTH_SHORT).show();
+        addTop(connection, text(preferences.getString("server", "") + " · " + preferences.getString("username", ""), 13, MUTED, false), 8);
+        TextView logout = text("Выйти из учётной записи", 14, ORANGE, true);
+        logout.setPadding(0, dp(18), 0, dp(8));
+        logout.setOnClickListener(v -> {
+            if (sending || signingIn) return;
+            signingIn = true;
+            logout.setEnabled(false);
+            String token = accessToken;
+            String base = preferences.getString("server", "");
+            new Thread(() -> {
+                String error = null;
+                try {
+                    DraftSender.revoke(base, token);
+                } catch (Exception e) {
+                    error = "Не удалось выйти. Проверьте соединение и повторите попытку.";
+                }
+                String message = error;
+                runOnUiThread(() -> {
+                    signingIn = false;
+                    logout.setEnabled(true);
+                    if (message != null) {
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    deviceToken.clear();
+                    accessToken = null;
+                    preferences.edit().remove("pin_hash").remove("pin_failures").remove("pin_locked_until").apply();
+                    showPasswordLogin();
+                });
+            }).start();
         });
-        connection.addView(save);
+        connection.addView(logout);
         addTop(page, connection, 12);
+
+        TextView securityLabel = text("БЕЗОПАСНОСТЬ", 11, MUTED, true);
+        addTop(page, securityLabel, 28);
+        LinearLayout security = vertical();
+        security.setPadding(dp(16), dp(16), dp(16), dp(16));
+        security.setBackground(shape(Color.WHITE, 16, LINE));
+        security.addView(text("ПИН-код приложения", 15, INK, true));
+        addTop(security, text("ПИН-код действует только на этом устройстве. Если забыли ПИН-код, потребуется очистить данные приложения.", 13, MUTED, false), 8);
+        TextView pinAction = text(preferences.contains("pin_hash") ? "Изменить или отключить ПИН-код" : "Установить ПИН-код", 14, ORANGE, true);
+        pinAction.setPadding(0, dp(18), 0, dp(8));
+        pinAction.setOnClickListener(v -> editPin());
+        security.addView(pinAction);
+        addTop(page, security, 12);
 
         TextView preferencesLabel = text("ПРЕДПОЧТЕНИЯ", 11, MUTED, true);
         addTop(page, preferencesLabel, 28);
@@ -455,6 +661,7 @@ public class MainActivity extends Activity {
     private void choosePhoto(int index) {
         Intent intent = new Intent(this, PhotoActivity.class);
         intent.putExtra("title", PHOTO_TITLES[index]);
+        openingPhoto = true;
         startActivityForResult(intent, PHOTO_REQUEST_BASE + index);
     }
 
@@ -512,6 +719,7 @@ public class MainActivity extends Activity {
                 Intent intent = new Intent(this, MarkPhotoActivity.class);
                 intent.putExtra("photo", photos[index].toString());
                 intent.putExtra("marks", photoMarks[index]);
+                openingPhoto = true;
                 startActivityForResult(intent, MARK_REQUEST_BASE + index);
             });
             card.addView(mark);
