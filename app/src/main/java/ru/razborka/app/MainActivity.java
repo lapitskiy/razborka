@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -62,7 +63,6 @@ public class MainActivity extends Activity {
     private boolean sending;
     private boolean locked;
     private boolean signingIn;
-    private boolean openingPhoto;
     private DeviceToken deviceToken;
     private String accessToken;
     private String submissionId = UUID.randomUUID().toString();
@@ -114,21 +114,35 @@ public class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        if (openingPhoto) {
-            openingPhoto = false;
-            return;
-        }
+        long backgroundElapsed = preferences.getLong("auth_background_elapsed", -1);
+        long backgroundWall = preferences.getLong("auth_background_wall", -1);
+        preferences.edit().remove("auth_background_elapsed").remove("auth_background_wall").apply();
         try {
             accessToken = deviceToken.read();
         } catch (Exception e) {
             accessToken = null;
         }
-        if (accessToken != null && preferences.contains("pin_hash")) showPinLock();
+        if (accessToken != null && LockTimeout.isWithinTimeout(
+                backgroundElapsed, backgroundWall, SystemClock.elapsedRealtime(), System.currentTimeMillis(),
+                preferences.getInt("auth_timeout_minutes", LockTimeout.DEFAULT_MINUTES))) {
+            if (locked) unlock();
+        } else if (accessToken != null && preferences.contains("pin_hash")) showPinLock();
         else showPasswordLogin();
-    }
+        }
 
-    @Override
-    public void onBackPressed() {
+        @Override
+        protected void onStop() {
+        super.onStop();
+        if (!locked && accessToken != null) {
+            preferences.edit().putLong("auth_background_elapsed", SystemClock.elapsedRealtime())
+                    .putLong("auth_background_wall", System.currentTimeMillis()).commit();
+        } else {
+            preferences.edit().remove("auth_background_elapsed").remove("auth_background_wall").commit();
+            }
+            }
+
+            @Override
+            public void onBackPressed() {
         if (locked) moveTaskToBack(true);
         else super.onBackPressed();
     }
@@ -578,6 +592,25 @@ public class MainActivity extends Activity {
         pinAction.setPadding(0, dp(18), 0, dp(8));
         pinAction.setOnClickListener(v -> editPin());
         security.addView(pinAction);
+        int timeout = preferences.getInt("auth_timeout_minutes", LockTimeout.DEFAULT_MINUTES);
+        TextView timeoutAction = text("Повторный вход: " + LockTimeout.label(timeout), 14, ORANGE, true);
+        timeoutAction.setPadding(0, dp(12), 0, dp(8));
+        timeoutAction.setOnClickListener(v -> {
+            String[] labels = new String[LockTimeout.MINUTES.length];
+            int selected = 0;
+            for (int i = 0; i < labels.length; i++) {
+                labels[i] = LockTimeout.label(LockTimeout.MINUTES[i]);
+                if (LockTimeout.MINUTES[i] == timeout) selected = i;
+            }
+            new android.app.AlertDialog.Builder(this).setTitle("Повторный вход после отсутствия")
+                    .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                        preferences.edit().putInt("auth_timeout_minutes", LockTimeout.MINUTES[which]).apply();
+                        dialog.dismiss();
+                        showPage(2);
+                    }).setNegativeButton("Отмена", null).show();
+        });
+        security.addView(timeoutAction);
+        addTop(security, text("Таймаут действует после выхода с экрана приложения, в том числе при работе с фотографиями.", 12, MUTED, false), 4);
         addTop(page, security, 12);
 
         TextView preferencesLabel = text("ПРЕДПОЧТЕНИЯ", 11, MUTED, true);
@@ -661,7 +694,6 @@ public class MainActivity extends Activity {
     private void choosePhoto(int index) {
         Intent intent = new Intent(this, PhotoActivity.class);
         intent.putExtra("title", PHOTO_TITLES[index]);
-        openingPhoto = true;
         startActivityForResult(intent, PHOTO_REQUEST_BASE + index);
     }
 
@@ -719,7 +751,6 @@ public class MainActivity extends Activity {
                 Intent intent = new Intent(this, MarkPhotoActivity.class);
                 intent.putExtra("photo", photos[index].toString());
                 intent.putExtra("marks", photoMarks[index]);
-                openingPhoto = true;
                 startActivityForResult(intent, MARK_REQUEST_BASE + index);
             });
             card.addView(mark);
