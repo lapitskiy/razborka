@@ -34,6 +34,7 @@ public class MainActivity extends Activity {
     private static final int ORANGE = Color.rgb(241, 102, 53);
     private static final int GREEN = Color.rgb(39, 79, 57);
     private static final int PHOTO_REQUEST_BASE = 100;
+    private static final int MARK_REQUEST_BASE = 200;
     private static final String[] PHOTO_TITLES = {
             "Добавить фото спереди", "Добавить фото сзади",
             "Добавить фото слева", "Добавить фото справа",
@@ -43,6 +44,8 @@ public class MainActivity extends Activity {
             "Дополнительное фото 4"
     };
     private final Uri[] photos = new Uri[PHOTO_TITLES.length];
+    private final Uri[] markedPhotos = new Uri[PHOTO_TITLES.length];
+    private final String[] photoMarks = new String[PHOTO_TITLES.length];
     private final LinearLayout[] photoCards = new LinearLayout[PHOTO_TITLES.length];
     private TextView photoCount;
     private LinearLayout root;
@@ -87,6 +90,9 @@ public class MainActivity extends Activity {
             for (int i = 0; i < photos.length; i++) {
                 String uri = state.getString("photo_" + i);
                 if (uri != null) photos[i] = Uri.parse(uri);
+                String marked = state.getString("marked_" + i);
+                if (marked != null) markedPhotos[i] = Uri.parse(marked);
+                photoMarks[i] = state.getString("marks_" + i);
             }
         }
         productPage = createProductPage();
@@ -110,6 +116,8 @@ public class MainActivity extends Activity {
         out.putString("description", descriptionField.getText().toString());
         for (int i = 0; i < photos.length; i++) {
             if (photos[i] != null) out.putString("photo_" + i, photos[i].toString());
+            if (markedPhotos[i] != null) out.putString("marked_" + i, markedPhotos[i].toString());
+            out.putString("marks_" + i, photoMarks[i]);
         }
         out.putInt("page", currentPage);
     }
@@ -237,7 +245,8 @@ public class MainActivity extends Activity {
                     sendButton.setEnabled(false);
                     sendButton.setText("Отправка…");
                     Uri[] selected = photos.clone();
-                    String snapshot = title + "\0" + car + "\0" + price + "\0" + description + "\0" + Arrays.toString(selected);
+                    Uri[] selectedMarked = markedPhotos.clone();
+                    String snapshot = title + "\0" + car + "\0" + price + "\0" + description + "\0" + Arrays.toString(selected) + "\0" + Arrays.toString(selectedMarked);
                     if (!snapshot.equals(submissionSnapshot)) {
                         submissionId = UUID.randomUUID().toString();
                         submissionSnapshot = snapshot;
@@ -246,7 +255,7 @@ public class MainActivity extends Activity {
                     new Thread(() -> {
                         String error = null;
                         try {
-                            DraftSender.send(getContentResolver(), server, username, secret, id, title, car, price, description, selected);
+                            DraftSender.send(getContentResolver(), server, username, secret, id, title, car, price, description, selected, selectedMarked);
                         } catch (Exception e) {
                             if (e instanceof java.net.MalformedURLException) {
                                 error = "Укажите полный адрес сервера, начиная с https://";
@@ -278,9 +287,9 @@ public class MainActivity extends Activity {
                                         && car.equals(carField.getText().toString())
                                         && price.equals(priceField.getText().toString())
                                         && description.equals(descriptionField.getText().toString())
-                                        && Arrays.equals(selected, photos)) {
-                                    titleField.setText(""); carField.setText(""); priceField.setText(""); descriptionField.setText("");
-                                    for (int i = 0; i < photos.length; i++) { photos[i] = null; updatePhotoCard(i); }
+                                        && Arrays.equals(selected, photos) && Arrays.equals(selectedMarked, markedPhotos)) {
+                                        titleField.setText(""); carField.setText(""); priceField.setText(""); descriptionField.setText("");
+                                        for (int i = 0; i < photos.length; i++) { photos[i] = null; markedPhotos[i] = null; photoMarks[i] = null; updatePhotoCard(i); }
                                     updatePhotoCount();
                                 }
                                 Toast.makeText(this, "Черновик сохранён на сервере", Toast.LENGTH_LONG).show();
@@ -452,8 +461,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null) return;
+        int markIndex = requestCode - MARK_REQUEST_BASE;
+        if (markIndex >= 0 && markIndex < photos.length) {
+            String path = data.getStringExtra("marked_path");
+            markedPhotos[markIndex] = path == null ? null : Uri.fromFile(new File(path));
+            photoMarks[markIndex] = data.getStringExtra("marks");
+            updatePhotoCard(markIndex);
+            return;
+        }
         int index = requestCode - PHOTO_REQUEST_BASE;
-        if (index < 0 || index >= photos.length || resultCode != RESULT_OK || data == null) return;
+        if (index < 0 || index >= photos.length) return;
         String path = data.getStringExtra("photo_path");
         Uri uri = path != null ? Uri.fromFile(new File(path)) : data.getData();
         if (uri == null) return;
@@ -470,6 +488,7 @@ public class MainActivity extends Activity {
                 }
             }
         }
+        if (!uri.equals(photos[index])) { markedPhotos[index] = null; photoMarks[index] = null; }
         photos[index] = uri;
         updatePhotoCard(index);
         updatePhotoCount();
@@ -477,13 +496,36 @@ public class MainActivity extends Activity {
 
     private void updatePhotoCard(int index) {
         LinearLayout card = photoCards[index];
+        card.removeAllViews();
         if (photos[index] != null) {
             ImageView preview = new ImageView(this);
             preview.setImageURI(photos[index]);
             preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            card.removeViewAt(0);
-            card.addView(preview, 0, new LinearLayout.LayoutParams(dp(48), dp(48)));
-            ((TextView) card.getChildAt(2)).setText("Нажмите, чтобы заменить");
+            card.addView(preview, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            TextView title = text(PHOTO_TITLES[index], 12, INK, true);
+            title.setGravity(Gravity.CENTER);
+            addTop(card, title, 4);
+            TextView mark = text(markedPhotos[index] == null ? "✎ Отметить дефект" : "✎ Изменить отметки", 12, ORANGE, true);
+            mark.setGravity(Gravity.CENTER);
+            mark.setPadding(dp(8), dp(6), dp(8), dp(6));
+            mark.setOnClickListener(v -> {
+                Intent intent = new Intent(this, MarkPhotoActivity.class);
+                intent.putExtra("photo", photos[index].toString());
+                intent.putExtra("marks", photoMarks[index]);
+                startActivityForResult(intent, MARK_REQUEST_BASE + index);
+            });
+            card.addView(mark);
+        } else {
+            TextView icon = text("＋", 26, ORANGE, false);
+            icon.setGravity(Gravity.CENTER);
+            icon.setBackground(shape(Color.rgb(255, 233, 222), 14, 0));
+            card.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            TextView name = text(PHOTO_TITLES[index], 14, INK, true);
+            name.setGravity(Gravity.CENTER);
+            addTop(card, name, 10);
+            TextView hint = text(index == 6 ? "Бирка или номер детали" : "Одно фото", 12, MUTED, false);
+            hint.setGravity(Gravity.CENTER);
+            addTop(card, hint, 4);
         }
         card.setContentDescription(PHOTO_TITLES[index] + (photos[index] == null ? ". Одно фото" : ". Фото добавлено, нажмите для замены"));
     }

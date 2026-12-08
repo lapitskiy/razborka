@@ -44,7 +44,7 @@ final class DraftSender {
 
     static void send(ContentResolver resolver, String base, String username, String password,
                      String submissionId, String title, String car, String price, String description,
-                     Uri[] photos) throws Exception {
+                     Uri[] photos, Uri[] markedPhotos) throws Exception {
         URL server = new URL(base);
         boolean secure = "https".equalsIgnoreCase(server.getProtocol());
         String host = server.getHost();
@@ -72,6 +72,9 @@ final class DraftSender {
                 photo.put("slot", i);
                 try {
                     photo.put("data", Base64.encodeToString(jpeg(resolver, photos[i]), Base64.NO_WRAP));
+                    if (markedPhotos[i] != null) {
+                        photo.put("marked_data", Base64.encodeToString(jpeg(resolver, markedPhotos[i]), Base64.NO_WRAP));
+                    }
                 } catch (IOException | SecurityException e) {
                     throw new IOException("Не удалось обработать фото № " + (i + 1) + ". Выберите его заново.", e);
                 }
@@ -112,7 +115,7 @@ final class DraftSender {
         return stream;
     }
 
-    private static byte[] jpeg(ContentResolver resolver, Uri uri) throws IOException {
+    static byte[] jpeg(ContentResolver resolver, Uri uri) throws IOException {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         try (InputStream stream = open(resolver, uri)) { BitmapFactory.decodeStream(stream, null, bounds); }
