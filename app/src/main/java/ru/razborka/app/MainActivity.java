@@ -211,15 +211,10 @@ public class MainActivity extends Activity {
 
     private void sendDraft() {
         if (sending) return;
-        String title = titleField.getText().toString().trim();
-        String car = carField.getText().toString().trim();
-        String price = priceField.getText().toString().trim().replace(',', '.');
-        String description = descriptionField.getText().toString().trim();
-        if (title.isEmpty() || title.length() > 120 || car.length() > 120 || description.length() > 2000
-                || !price.matches("(?:|\\d{1,10}(?:\\.\\d{1,2})?)")) {
-            Toast.makeText(this, "Проверьте название, длину полей и цену", Toast.LENGTH_LONG).show();
-            return;
-        }
+        String title = titleField.getText().toString();
+        String car = carField.getText().toString();
+        String price = priceField.getText().toString();
+        String description = descriptionField.getText().toString();
         String server = preferences.getString("server", "");
         String username = preferences.getString("username", "");
         if (server.isEmpty() || username.isEmpty()) {
@@ -267,10 +262,10 @@ public class MainActivity extends Activity {
                             } else {
                                 submissionId = UUID.randomUUID().toString();
                                 submissionSnapshot = "";
-                                if (title.equals(titleField.getText().toString().trim())
-                                        && car.equals(carField.getText().toString().trim())
-                                        && price.equals(priceField.getText().toString().trim().replace(',', '.'))
-                                        && description.equals(descriptionField.getText().toString().trim())
+                                if (title.equals(titleField.getText().toString())
+                                        && car.equals(carField.getText().toString())
+                                        && price.equals(priceField.getText().toString())
+                                        && description.equals(descriptionField.getText().toString())
                                         && Arrays.equals(selected, photos)) {
                                     titleField.setText(""); carField.setText(""); priceField.setText(""); descriptionField.setText("");
                                     for (int i = 0; i < photos.length; i++) { photos[i] = null; updatePhotoCard(i); }
