@@ -185,6 +185,17 @@ public class MarkPhotoActivity extends Activity {
             return array.toString();
         }
 
+        float unit() {
+            return Math.max(bitmap.getWidth(), bitmap.getHeight()) / 500f;
+        }
+
+        float labelWidth(Mark mark) {
+            paint.setTextSize(15 * unit()); paint.setFakeBoldText(true);
+            float width = paint.measureText(mark.kind) + 8 * unit();
+            paint.setFakeBoldText(false);
+            return width;
+        }
+
         void deleteSelected() {
             if (selected >= 0) { marks.remove(selected); selected = -1; invalidate(); }
         }
@@ -237,14 +248,22 @@ public class MarkPhotoActivity extends Activity {
                 float bx = (x - offsetX) / scale, by = (y - offsetY) / scale;
                 float tolerance = dp(24) / scale;
                 for (int i = marks.size() - 1; i >= 0; i--) {
-                    RectF r = marks.get(i).rect;
-                    if (bx >= r.left - tolerance && bx <= r.right + tolerance && by >= r.top - tolerance && by <= r.bottom + tolerance) {
+                    Mark item = marks.get(i);
+                    RectF r = item.rect;
+                    float unit = unit();
+                    float labelTop = Math.max(0, r.top - 20 * unit);
+                    boolean onLabel = bx >= r.left && bx <= r.left + labelWidth(item) && by >= labelTop && by <= labelTop + 20 * unit;
+                    if (onLabel || (bx >= r.left - tolerance && bx <= r.right + tolerance && by >= r.top - tolerance && by <= r.bottom + tolerance)) {
                         selected = i;
-                        if (Math.abs(bx - r.left) < tolerance) mode |= 1;
-                        else if (Math.abs(bx - r.right) < tolerance) mode |= 2;
-                        if (Math.abs(by - r.top) < tolerance) mode |= 4;
-                        else if (Math.abs(by - r.bottom) < tolerance) mode |= 8;
-                        if (mode == 0) mode = 16;
+                        if (!onLabel) {
+                            float edgeX = Math.min(tolerance, (r.right - r.left) / 4f);
+                            float edgeY = Math.min(tolerance, (r.bottom - r.top) / 4f);
+                            if (Math.abs(bx - r.left) < edgeX) mode |= 1;
+                            else if (Math.abs(bx - r.right) < edgeX) mode |= 2;
+                            if (Math.abs(by - r.top) < edgeY) mode |= 4;
+                            else if (Math.abs(by - r.bottom) < edgeY) mode |= 8;
+                        }
+                        if (mode == 0 || onLabel) mode = 16;
                         invalidate(); break;
                     }
                 }
